@@ -106,6 +106,14 @@ final class AppState: ObservableObject {
         return names
     }
 
+    var usableInterfaceChoices: [String] {
+        let names = status?.interfaceList.map(\.name) ?? []
+        if !names.isEmpty {
+            return names
+        }
+        return config.map { [$0.defaultInterface] } ?? []
+    }
+
     func bootstrap() async {
         guard !bootstrapped else { return }
         bootstrapped = true
@@ -336,7 +344,7 @@ final class AppState: ObservableObject {
             actionMessage = "该 App 已有规则"
             return
         }
-        let preferred = interfaceChoices.first(where: { $0 != cfg.defaultInterface }) ?? cfg.defaultInterface
+        let preferred = usableInterfaceChoices.first(where: { $0 != cfg.defaultInterface }) ?? cfg.defaultInterface
         cfg.rules.append(AppRule(app: path, bundleId: bundleID, interface: preferred, enabled: true))
         replaceConfig(cfg)
     }
@@ -430,6 +438,9 @@ final class AppState: ObservableObject {
             }
             return "\(name)\(suffix)"
         }
+        if status != nil {
+            return "\(name) · 不可用"
+        }
         return name
     }
 
@@ -444,7 +455,7 @@ final class AppState: ObservableObject {
 
     func interfaceDetail(_ name: String) -> String {
         guard let info = status?.interfaceList.first(where: { $0.name == name }) else {
-            return "未检测到该网卡"
+            return status == nil ? "正在读取…" : "不可用（需要已启用、IPv4 和默认网关）"
         }
         var parts: [String] = []
         if let ip = info.ipv4, !ip.isEmpty { parts.append(ip) }

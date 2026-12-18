@@ -59,6 +59,9 @@ func ListInterfaces() []model.InterfaceInfo {
 		if gw, err := InterfaceGateway(iface.Name); err == nil {
 			info.Gateway = gw
 		}
+		if !isUsableEgress(info) {
+			continue
+		}
 		out = append(out, info)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -71,6 +74,17 @@ func ListInterfaces() []model.InterfaceInfo {
 		return out[i].Name < out[j].Name
 	})
 	return out
+}
+
+func isUsableEgress(info model.InterfaceInfo) bool {
+	if !info.Up || info.IPv4 == "" || info.Gateway == "" {
+		return false
+	}
+	ip := net.ParseIP(info.IPv4)
+	if ip == nil || ip.IsLinkLocalUnicast() || strings.HasPrefix(info.Gateway, "link#") {
+		return false
+	}
+	return true
 }
 
 func hardwarePortLabels() map[string]string {
@@ -146,8 +160,14 @@ func DefaultRoute() (ifname, gateway string, err error) {
 }
 
 func InterfaceGateway(ifname string) (string, error) {
-	_, gw, err := routeGetParsed("default", ifname)
-	return gw, err
+	actual, gw, err := routeGetParsed("default", ifname)
+	if err != nil {
+		return "", err
+	}
+	if actual != ifname || gw == "" {
+		return "", fmt.Errorf("%s 没有独立默认网关", ifname)
+	}
+	return gw, nil
 }
 
 func routeGetParsed(target, ifscope string) (ifname, gateway string, err error) {
