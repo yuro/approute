@@ -237,9 +237,10 @@ struct SettingsView: View {
                     Stepper(value: draftBinding($tunMTUDraft), in: 1280...9000, step: 10) {
                         Text("\(tunMTUDraft)")
                             .font(.system(.callout, design: .monospaced))
+                            .monospacedDigit()
                             .frame(width: 56, alignment: .trailing)
                     }
-                    .frame(width: 130)
+                    .frame(width: 130, alignment: .trailing)
                 }
 
                 HStack {
@@ -288,7 +289,7 @@ struct SettingsView: View {
         }
         .labelsHidden()
         .pickerStyle(.menu)
-        .frame(width: 190)
+        .frame(width: 190, alignment: .trailing)
     }
 
     private func binding<T>(
@@ -392,6 +393,7 @@ private struct SettingRow<Control: View>: View {
             }
             Spacer(minLength: 16)
             control()
+                .frame(width: 190, alignment: .trailing)
         }
     }
 }

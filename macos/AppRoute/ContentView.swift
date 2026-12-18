@@ -112,8 +112,8 @@ struct ContentView: View {
         }
         .font(.caption2)
         .foregroundStyle(.secondary)
-        .padding(.horizontal, 14)
-        .frame(height: 26)
+        .padding(.horizontal, 16)
+        .frame(height: 30)
         .background(Color.primary.opacity(0.025))
     }
 

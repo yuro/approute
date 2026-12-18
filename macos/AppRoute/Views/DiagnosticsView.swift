@@ -65,9 +65,12 @@ struct DiagnosticsView: View {
             }
             .padding(24)
         }
-        .task {
-            if state.doctor == nil && !state.loadingDoctor {
-                await state.runDoctor()
+        .task(id: state.status?.running) {
+            await state.refreshDoctor(silent: state.doctor != nil)
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 6_000_000_000)
+                if Task.isCancelled { break }
+                await state.refreshDoctor(silent: true)
             }
         }
     }
@@ -98,7 +101,7 @@ struct DiagnosticsView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title)
                         .font(.title3.weight(.semibold))
-                    Text("共 \(doctor.checks.count) 项检查 · \(doctor.generatedAt)")
+                    Text("共 \(doctor.checks.count) 项检查 · 更新于 \(formattedTime(doctor.generatedAt))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -163,7 +166,7 @@ struct DiagnosticsView: View {
                     MetricTile(
                         label: "TUN",
                         value: state.status?.tunName ?? "未创建",
-                        detail: state.status?.startedAt ?? "启动后创建",
+                        detail: state.status?.startedAt.map { "启动于 \(formattedTime($0))" } ?? "启动后创建",
                         icon: "network"
                     )
                 }
@@ -196,5 +199,13 @@ struct DiagnosticsView: View {
             return check.severity == "info" ? "INFO" : "OK"
         }
         return check.severity == "warning" ? "WARN" : "FAIL"
+    }
+
+    private func formattedTime(_ raw: String) -> String {
+        guard let date = ISO8601DateFormatter().date(from: raw) else { return raw }
+        if Calendar.current.isDateInToday(date) {
+            return "今天 \(date.formatted(date: .omitted, time: .standard))"
+        }
+        return date.formatted(date: .abbreviated, time: .standard)
     }
 }

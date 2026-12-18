@@ -60,6 +60,7 @@ final class AppState: ObservableObject {
     private var configRevision = 0
     private var bootstrapped = false
     private var polling = false
+    private var doctorRequestInFlight = false
 
     init() {
         Task { [weak self] in
@@ -350,15 +351,29 @@ final class AppState: ObservableObject {
     }
 
     func runDoctor() async {
-        guard !loadingDoctor else { return }
-        loadingDoctor = true
-        actionError = nil
-        defer { loadingDoctor = false }
+        await refreshDoctor(silent: false)
+    }
+
+    func refreshDoctor(silent: Bool) async {
+        guard !doctorRequestInFlight else { return }
+        doctorRequestInFlight = true
+        if !silent {
+            loadingDoctor = true
+            actionError = nil
+        }
+        defer {
+            doctorRequestInFlight = false
+            if !silent {
+                loadingDoctor = false
+            }
+        }
         do {
             doctor = try await client.fetchDoctor()
             serviceError = nil
         } catch {
-            handleActionError(error)
+            if !silent {
+                handleActionError(error)
+            }
         }
     }
 

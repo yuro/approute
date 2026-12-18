@@ -77,7 +77,7 @@ struct ConnectionsView: View {
                 }
             }
             .padding(.horizontal, 9)
-            .padding(.vertical, 6)
+            .padding(.vertical, 3)
             .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 7))
             .overlay(
                 RoundedRectangle(cornerRadius: 7)
@@ -210,8 +210,8 @@ private struct ConnectionRow: View {
             .frame(width: 128, alignment: .leading)
 
             VStack(alignment: .trailing, spacing: 2) {
-                Text("↑ \(formatBytes(connection.bytesSent))")
-                Text("↓ \(formatBytes(connection.bytesReceived))")
+                trafficRow(icon: "arrow.up", value: connection.bytesSent)
+                trafficRow(icon: "arrow.down", value: connection.bytesReceived)
             }
             .font(.system(size: 11, design: .monospaced))
             .foregroundStyle(.secondary)
@@ -227,6 +227,17 @@ private struct ConnectionRow: View {
         }
         .padding(.horizontal, 15)
         .padding(.vertical, 10)
+    }
+
+    private func trafficRow(icon: String, value: Int64) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: 8, weight: .semibold))
+                .frame(width: 8)
+            Spacer(minLength: 0)
+            Text(formatBytes(value))
+                .monospacedDigit()
+        }
     }
 
     private func formatBytes(_ value: Int64) -> String {

@@ -83,6 +83,7 @@ struct RulesView: View {
             Button("选择 App…") {
                 chooseApp()
             }
+            .frame(minWidth: 96)
         }
         .padding(14)
         .background(
@@ -168,7 +169,7 @@ private struct RuleRow: View {
             }
             .labelsHidden()
             .pickerStyle(.menu)
-            .frame(width: 176)
+            .frame(width: 190, alignment: .trailing)
 
             Toggle(
                 "启用",
@@ -184,6 +185,7 @@ private struct RuleRow: View {
             .labelsHidden()
             .toggleStyle(.switch)
             .controlSize(.small)
+            .frame(width: 42)
 
             Button(role: .destructive) {
                 state.removeRule(rule.id)
@@ -193,6 +195,7 @@ private struct RuleRow: View {
             }
             .buttonStyle(.borderless)
             .foregroundStyle(.secondary)
+            .frame(width: 28, height: 28)
             .help("删除规则")
         }
         .padding(.horizontal, 16)
