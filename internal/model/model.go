@@ -10,7 +10,7 @@ const (
 	DefaultControlAddr = "127.0.0.1:52731"
 	DefaultTUNAddress  = "10.255.0.1"
 	DefaultTUNMTU      = 1500
-	DefaultDNSListen   = "127.0.0.1:5353"
+	DefaultDNSListen   = "127.0.0.1:15353"
 )
 
 type Rule struct {
@@ -107,10 +107,11 @@ type DoctorResult struct {
 }
 
 type State struct {
-	Running       bool      `json:"running"`
-	PID           int       `json:"pid,omitempty"`
-	TUNName       string    `json:"tun_name,omitempty"`
-	ResolverFiles []string  `json:"resolver_files,omitempty"`
-	RoutesAdded   bool      `json:"routes_added,omitempty"`
-	StartedAt     time.Time `json:"started_at,omitempty"`
+	Running                 bool      `json:"running"`
+	PID                     int       `json:"pid,omitempty"`
+	TUNName                 string    `json:"tun_name,omitempty"`
+	ResolverFiles           []string  `json:"resolver_files,omitempty"`
+	ScopedDefaultInterfaces []string  `json:"scoped_default_interfaces,omitempty"`
+	RoutesAdded             bool      `json:"routes_added,omitempty"`
+	StartedAt               time.Time `json:"started_at,omitempty"`
 }

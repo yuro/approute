@@ -118,7 +118,7 @@ struct SettingsView: View {
                         title: "本地监听地址",
                         subtitle: "写入 /etc/resolver 的 127.0.0.1 端口；修改后需应用"
                     ) {
-                        TextField("127.0.0.1:5353", text: draftBinding($dnsListenDraft))
+                        TextField("127.0.0.1:15353", text: draftBinding($dnsListenDraft))
                             .textFieldStyle(.roundedBorder)
                             .font(.system(.callout, design: .monospaced))
                             .frame(width: 190)

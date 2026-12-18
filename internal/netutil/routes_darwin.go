@@ -62,11 +62,78 @@ func routeConflictsFrom(routes []RouteEntry, ourTUN string) []string {
 
 func isSplitDefault(dst string) bool {
 	switch dst {
-	case "0/1", "0.0.0.0/1", "128/1", "128.0.0.0/1":
+	case "0/1", "0.0/1", "0.0.0.0/1", "128/1", "128.0/1", "128.0.0.0/1":
 		return true
 	default:
 		return false
 	}
+}
+
+func isDefaultDestination(dst string) bool {
+	return dst == "default" || dst == "0.0.0.0/0"
+}
+
+func hasScopedDefault(routes []RouteEntry, ifname string) bool {
+	for _, r := range routes {
+		if r.Netif == ifname && isDefaultDestination(r.Destination) && strings.Contains(r.Flags, "I") {
+			return true
+		}
+	}
+	return false
+}
+
+// EnsureScopedDefaults adds an interface-scoped default route for each
+// physical egress that does not already have one. Sockets bound with
+// IP_BOUND_IF use this route instead of AppRoute's global 0/1 and 128/1 TUN
+// routes, which would otherwise make outbound dials fail with ENETUNREACH.
+func EnsureScopedDefaults(ifaces []string) ([]string, error) {
+	routes, err := CurrentRoutes()
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool)
+	added := make([]string, 0, len(ifaces))
+	for _, ifname := range ifaces {
+		ifname = strings.TrimSpace(ifname)
+		if ifname == "" || seen[ifname] || hasScopedDefault(routes, ifname) {
+			continue
+		}
+		seen[ifname] = true
+		actual, gateway, err := routeGetParsed("default", ifname)
+		if err != nil || actual != ifname || gateway == "" {
+			continue
+		}
+		if _, err := osCommand(routePath, "-n", "add", "-net", "default", "-ifscope", ifname, gateway); err != nil {
+			_ = RemoveScopedDefaults(added)
+			return nil, fmt.Errorf("添加 %s 的接口作用域默认路由失败: %w", ifname, err)
+		}
+		added = append(added, ifname)
+	}
+	return added, nil
+}
+
+// RemoveScopedDefaults deletes only interface-scoped default routes that are
+// still present for the interfaces recorded by EnsureScopedDefaults.
+func RemoveScopedDefaults(ifaces []string) error {
+	routes, err := CurrentRoutes()
+	if err != nil {
+		return err
+	}
+	var errs []string
+	seen := make(map[string]bool)
+	for _, ifname := range ifaces {
+		if ifname == "" || seen[ifname] || !hasScopedDefault(routes, ifname) {
+			continue
+		}
+		seen[ifname] = true
+		if _, err := osCommand(routePath, "-n", "delete", "-net", "default", "-ifscope", ifname); err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", ifname, err))
+		}
+	}
+	if len(errs) > 0 {
+		return errors.New(strings.Join(errs, "; "))
+	}
+	return nil
 }
 
 func RouteConflicts(ourTUN string) ([]string, error) {
@@ -173,9 +240,9 @@ func DeleteTrafficRoutes(ifname string) error {
 	for _, r := range routes {
 		if r.Netif == ifname {
 			switch r.Destination {
-			case "0/1", "0.0.0.0/1":
+			case "0/1", "0.0/1", "0.0.0.0/1":
 				ours["0.0.0.0/1"] = true
-			case "128/1", "128.0.0.0/1":
+			case "128/1", "128.0/1", "128.0.0.0/1":
 				ours["128.0.0.0/1"] = true
 			}
 		}

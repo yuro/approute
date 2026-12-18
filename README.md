@@ -8,7 +8,7 @@ AppRoute 是一个免费、开源的 macOS 菜单栏工具：**按 App 选择本
 - 回退出口：`en0`（Wi-Fi，纯公网）
 - `Lark.app`（Bundle ID `com.electron.lark`）→ `en0`
 - 内网和局域网路由保持直连，不改系统默认路由
-- 飞书/Lark 相关域名通过 `/etc/resolver` 交给绑定 `en0` 的 DNS，绕开有线网关返回的 `198.18.x.x` fake-IP
+- 飞书/Lark 相关域名通过 `/etc/resolver` 交给绑定 `en0` 的 DNS，并将跨域 CNAME 链压平，绕开有线网关返回的 `198.18.x.x` fake-IP
 
 > 说明：菜单栏 App 里退出界面不会停止后台分流。要恢复系统默认网络，请点“停止分流”，或运行 `approute stop`。
 
@@ -36,24 +36,27 @@ approuted（root LaunchDaemon）
     ├── gVisor：IPv4 TCP/UDP 用户态协议栈
     ├── libproc：按五元组查 PID / App / Bundle ID
     ├── 规则引擎：App 路径或 Bundle ID → 出口网卡
-    ├── 绑定网卡拨号：IP_BOUND_IF / IPV6_BOUND_IF
-    └── DNS：/etc/resolver → 127.0.0.1:5353 → 绑定 en0 的上游 DNS
+    ├── 绑定网卡拨号：IP_BOUND_IF / IPV6_BOUND_IF + 接口作用域默认路由
+    └── DNS：/etc/resolver → 127.0.0.1:15353 → en0 上游 DNS + CNAME 压平
 ```
 
 工作流程：
 
-1. 启动分流后创建 `utun`，添加 `0.0.0.0/1` 和 `128.0.0.0/1` 两条路由。它们是两条比 `0.0.0.0/0` 更具体的路由，因此不替换系统默认路由；更具体的 `192.168.0.0/16`、`172.16.0.0/12` 等内网路由仍直连。
-2. App 发出的 IPv4 流量进入 TUN，由 gVisor 接管 TCP/UDP。
-3. 新连接根据源端口和远端五元组查询 PID，再映射到 App 路径 / Bundle ID。
-4. 规则命中后用 `IP_BOUND_IF` 绑定目标网卡直连目标；未命中走默认出口，网卡不可用时回退。
-5. 对配置的域名后缀写入带 `# AppRoute managed` 标记的 `/etc/resolver/<suffix>`，只让这些域名走独立 DNS 查询；其他域名继续使用系统 DNS。
-6. 有线网关返回的 `198.18.0.0/15` fake-IP 强制走默认出口（当前为有线），不会错误地发往 Wi-Fi。
+1. 为参与分流的物理出口补充接口作用域默认路由，使 daemon 自己用 `IP_BOUND_IF` 发起出站连接时，不会被随后添加的 `0/1`、`128.0.0.0/1` TUN 路由抢走。
+2. 创建 `utun`，添加 `0.0.0.0/1` 和 `128.0.0.0/1` 两条路由。它们是两条比 `0.0.0.0/0` 更具体的路由，因此不替换系统默认路由；更具体的 `192.168.0.0/16`、`172.16.0.0/12` 等内网路由仍直连。
+3. 添加 TUN 路由后立即通过每个启用出口做一次绑定拨号自检；自检失败会自动回滚 TUN 路由、作用域路由和 resolver，避免把网络留坏。
+4. App 发出的 IPv4 流量进入 TUN，由 gVisor 接管 TCP/UDP。
+5. 新连接根据源端口和远端五元组查询 PID，再映射到 App 路径 / Bundle ID。
+6. 规则命中后用 `IP_BOUND_IF` 绑定目标网卡直连目标；未命中走默认出口，网卡不可用时回退。
+7. 对配置的域名后缀写入带 `# AppRoute managed` 标记的 `/etc/resolver/<suffix>`，只让这些域名走独立 DNS 查询；其他域名继续使用系统 DNS。
+8. 本机 DNS 转发会对 A/AAAA 等查询压平 CNAME 链，避免 macOS mDNSResponder 对跨域 CNAME 目标回落到有线 DNS，从而拿到 `198.18.x.x` fake-IP。
+9. 有线网关返回的 `198.18.0.0/15` fake-IP 强制走默认出口（当前为有线），不会错误地发往 Wi-Fi。
 
 安全边界：
 
 - 控制 API 只监听 `127.0.0.1`，校验 Host/Origin，并要求 `root:admin` 可读的 Bearer token。
 - 不修改系统 DNS、网络服务顺序、系统默认路由、ToDesk 或其他 VPN 的路由。
-- 卸载和正常停止只删除属于本进程 TUN 的 `0/1`、`128/1` 路由，以及包含 `# AppRoute managed` 标记的 resolver 文件。
+- 卸载和正常停止只删除属于本进程 TUN 的 `0/1`、`128.0/1` 路由、本进程添加的接口作用域默认路由，以及包含 `# AppRoute managed` 标记的 resolver 文件。
 - 启动前发现其他 `0/1` 或 `128/1` 分流路由时会拒绝覆盖。
 - 崩溃恢复会清理上一次遗留的 AppRoute 路由和 resolver 文件。
 - 使用标准 macOS 管理员授权弹窗安装；应用本身不保存你的管理员密码。
@@ -188,12 +191,15 @@ zijieapi.com
 - 非 root 临时 daemon：CLI 状态/连接/配置增删/日志/鉴权（401/403/200）/配置错误回滚
 - 菜单栏 App：主窗口、规则开关、DNS 后缀增删、设置错误回滚、诊断页、日志窗口、深浅色外观实际启动验证
 - 网卡绑定探测：`en9` 与 `en0` 都能独立建立出站连接；`en0` 上游 DNS 查询 `www.feishu.cn` 返回真实 IP
+- root 真机分流：创建 `utun8`、添加 `0/1` 与 `128.0/1` 路由、`en9` 接口作用域默认路由、启动自检
+- 真实流量：飞书/DNS 解析返回真实 IP；Lark 新连接走 `en0`，百度和其他 App 走 `en9`；停止后路由与 `/etc/resolver` 清理干净
+- `approute doctor` 全项通过；自定义 DNS 端口 `127.0.0.1:15353` 可被 mDNSResponder 正常加载
+- 跨域 CNAME（`feishu.cn`、`larksuite.com`、`bytedance.net`）压平后，系统解析器不再回落到有线 fake-IP
 
-尚需在本机管理员授权后验证：
+尚未验证：
 
-- root 下实际创建 utun、添加 `0/1` 与 `128/1` 路由
-- 启动后真实 Lark DNS 与 TCP/UDP 流量经 `en0`，其他 App 经 `en9`
-- LaunchDaemon 开机重启与崩溃恢复的真机链路
+- LaunchDaemon 在整机重启后的自动恢复流程
+- 其他 TUN/VPN 软件同时运行时的真实冲突回滚链路
 
 ## 已知限制
 
@@ -201,6 +207,7 @@ zijieapi.com
 - **不做代理、聚合或加速协议**：这是按 App 的出口路由选择，不做多链路带宽叠加、去程/回程加速、DoH/DoT、MITM 或节点转发。飞书走 Wi-Fi 省去有线网关的 fake-IP/代理绕路，但不会把两条物理链路捆绑成一条。
 - **不要与本机其他 TUN 分流同时启用以相同 `0/1`、`128/1` 路由的代理客户端叠加**；AppRoute 会检测并拒绝冲突。也建议在运行 AppRoute 时关闭本机其他全局 TUN 代理，避免双层接管。
 - **fake-IP 规则按当前布局编写**：`198.18.0.0/15` 固定发回默认出口，默认设计假设有线是直连/翻墙网关。若改换网关结构，需要调整代码中的策略。
+- **旧连接不会迁移**：启动分流前已经建立的 App 连接、或 App 自己缓存的旧 fake-IP，可能继续走有线；重启对应 App 后会重新解析并命中新规则。
 - **未做公证**：本地构建使用 ad-hoc 签名，只适合本机使用。分发给其他人需要 Developer ID 签名与 Apple 公证（需要付费开发者账号）。
 - **后台常驻**：AppRoute 需要 root LaunchDaemon 来创建 TUN；退出菜单栏界面不会停止 daemon，需用“停止分流”或卸载脚本。
 
@@ -215,7 +222,7 @@ approute logs --lines 200
 
 - **“创建 TUN 需要管理员权限”**：后台服务没有安装，或当前不是以 root LaunchDaemon 运行。
 - **“检测到其他 VPN/TUN 路由”**：先关闭其他使用 `0/1`、`128/1` 分流路由的本机 TUN 工具。
-- **飞书没有走 Wi-Fi**：检查 `approute connections` 中 Lark 连接的“出口”列；确认规则启用且 Bundle ID 是 `com.electron.lark`。
+- **飞书没有走 Wi-Fi**：检查 `approute connections` 中 Lark 连接的“出口”列；确认规则启用且 Bundle ID 是 `com.electron.lark`。如果仍有旧的 `198.18.x.x` 连接，退出并重新打开 Lark。
 - **飞书 DNS 仍拿到 198.18**：检查设置页 DNS 分流是否开启，运行 `approute doctor` 看“飞书 DNS 解析”和 Wi-Fi 上游 DNS。
 - **控制令牌无法读取**：确认当前用户在 macOS `admin` 组，再重新安装后台服务。
 - **App 界面未连接后台**：先确认 `approute status` 能返回；如果服务没启动，打开 App 点击“安装并启动后台服务”。

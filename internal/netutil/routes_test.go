@@ -51,8 +51,10 @@ func TestRouteConflictsDetectsAnotherTUN(t *testing.T) {
 func TestIsSplitDefault(t *testing.T) {
 	cases := map[string]bool{
 		"0/1":          true,
+		"0.0/1":        true,
 		"0.0.0.0/1":    true,
 		"128/1":        true,
+		"128.0/1":      true,
 		"128.0.0.0/1":  true,
 		"default":      false,
 		"172.16.40/23": false,
@@ -62,5 +64,41 @@ func TestIsSplitDefault(t *testing.T) {
 		if got := isSplitDefault(destination); got != want {
 			t.Errorf("isSplitDefault(%q)=%v, want %v", destination, got, want)
 		}
+	}
+}
+
+func TestSplitDefaultRoutesParsesMacOSAbbreviation(t *testing.T) {
+	routes := ParseNetstatRoutes(`Routing tables
+Internet:
+Destination        Gateway            Flags               Netif Expire
+0/1                link#31            UScg                utun8
+128.0/1            link#31            USc                 utun8
+`)
+	var count int
+	for _, r := range routes {
+		if isSplitDefault(r.Destination) {
+			count++
+		}
+	}
+	if count != 2 {
+		t.Fatalf("split routes=%d, want 2", count)
+	}
+}
+
+func TestHasScopedDefault(t *testing.T) {
+	routes := ParseNetstatRoutes(sampleNetstat)
+	if hasScopedDefault(routes, "en9") {
+		t.Fatal("en9 global default must not count as scoped")
+	}
+	if !hasScopedDefault(routes, "en0") {
+		t.Fatal("en0 scoped default was not detected")
+	}
+	withZeroDefault := ParseNetstatRoutes(`Routing tables
+Internet:
+Destination        Gateway            Flags               Netif Expire
+0.0.0.0/0          192.168.50.1       UGScIg                en5
+`)
+	if !hasScopedDefault(withZeroDefault, "en5") {
+		t.Fatal("0.0.0.0/0 scoped default was not detected")
 	}
 }

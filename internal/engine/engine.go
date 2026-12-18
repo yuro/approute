@@ -259,6 +259,11 @@ func (e *Engine) Start(cfg model.Config) error {
 		if routeErr := netutil.DeleteTrafficRoutes(dev.Name()); routeErr != nil && e.log != nil {
 			e.log.Warnf("回滚路由失败: %v", routeErr)
 		}
+		if len(state.ScopedDefaultInterfaces) > 0 {
+			if routeErr := netutil.RemoveScopedDefaults(state.ScopedDefaultInterfaces); routeErr != nil && e.log != nil {
+				e.log.Warnf("回滚接口作用域路由失败: %v", routeErr)
+			}
+		}
 		if len(state.ResolverFiles) > 0 {
 			netutil.RemoveResolverFiles(state.ResolverFiles)
 			netutil.FlushDNSCache()
@@ -317,6 +322,24 @@ func (e *Engine) Start(cfg model.Config) error {
 		}
 	}
 
+	ifaces := configuredInterfaces(cfg)
+	scopedDefaults, err := netutil.EnsureScopedDefaults(ifaces)
+	if err != nil {
+		e.stopDNSAndResolvers(state)
+		return rollback(err)
+	}
+	state.ScopedDefaultInterfaces = scopedDefaults
+	if err := e.saveState(state); err != nil {
+		e.stopDNSAndResolvers(state)
+		return rollback(fmt.Errorf("写入状态文件失败: %w", err))
+	}
+	e.mu.Lock()
+	e.state = state
+	e.mu.Unlock()
+	if e.log != nil && len(scopedDefaults) > 0 {
+		e.log.Infof("已添加接口作用域默认路由: %s", strings.Join(scopedDefaults, ", "))
+	}
+
 	if err := netutil.AddTrafficRoutes(dev.Name()); err != nil {
 		e.stopDNSAndResolvers(state)
 		return rollback(err)
@@ -331,6 +354,11 @@ func (e *Engine) Start(cfg model.Config) error {
 	e.routesAdded = true
 	e.state = state
 	e.mu.Unlock()
+
+	if err := e.probeOutboundInterfaces(ifaces); err != nil {
+		e.stopDNSAndResolvers(state)
+		return rollback(err)
+	}
 
 	if e.log != nil {
 		e.log.Infof("分流已启动: TUN=%s 默认=%s 回退=%s", dev.Name(), cfg.DefaultInterface, cfg.FallbackInterface)
@@ -366,6 +394,7 @@ func (e *Engine) Stop() error {
 	resolvers := append([]string(nil), e.resolverFiles...)
 	routesAdded := e.routesAdded
 	state := e.state
+	scopedDefaults := append([]string(nil), state.ScopedDefaultInterfaces...)
 	e.mu.Unlock()
 
 	if dev == nil && s == nil && dnsSrv == nil && cancel == nil {
@@ -376,6 +405,11 @@ func (e *Engine) Stop() error {
 	if routesAdded && tunName != "" {
 		if err := netutil.DeleteTrafficRoutes(tunName); err != nil {
 			errs = append(errs, "删除路由失败: "+err.Error())
+		}
+	}
+	if len(scopedDefaults) > 0 {
+		if err := netutil.RemoveScopedDefaults(scopedDefaults); err != nil {
+			errs = append(errs, "删除接口作用域默认路由失败: "+err.Error())
 		}
 	}
 	if len(resolvers) > 0 {
@@ -587,6 +621,44 @@ func (e *Engine) lookupProcess(proto string, srcPort int, dstIP string, dstPort 
 	return info
 }
 
+func (e *Engine) probeOutboundInterfaces(ifaces []string) error {
+	type probeResult struct {
+		ifname string
+		err    error
+	}
+	results := make(chan probeResult, len(ifaces))
+	count := 0
+	for _, ifname := range ifaces {
+		if ifname == "" || !e.availableFn(ifname) {
+			continue
+		}
+		count++
+		go func(name string) {
+			ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+			defer cancel()
+			conn, err := e.dial(ctx, name, "tcp4", "223.5.5.5:443")
+			if err == nil {
+				_ = conn.Close()
+			}
+			results <- probeResult{ifname: name, err: err}
+		}(ifname)
+	}
+	if count == 0 {
+		return errors.New("启动自检失败：没有可用的出口网卡")
+	}
+	var failed []string
+	for i := 0; i < count; i++ {
+		result := <-results
+		if result.err != nil {
+			failed = append(failed, fmt.Sprintf("%s: %v", result.ifname, result.err))
+		}
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("启动自检失败，已回滚 TUN 路由: %s", strings.Join(failed, "; "))
+	}
+	return nil
+}
+
 func (e *Engine) logInfof(format string, args ...any) {
 	if e.log != nil {
 		e.log.Infof(format, args...)
@@ -607,7 +679,7 @@ func RecoverStaleState(statePath string, log *applog.Logger) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("读取旧状态失败: %w", err)
 	}
-	if !st.Running && st.TUNName == "" && len(st.ResolverFiles) == 0 {
+	if !st.Running && st.TUNName == "" && len(st.ResolverFiles) == 0 && len(st.ScopedDefaultInterfaces) == 0 {
 		return nil, nil
 	}
 	if st.PID > 0 && st.PID != os.Getpid() && netutil.PIDAlive(st.PID) {
@@ -617,6 +689,11 @@ func RecoverStaleState(statePath string, log *applog.Logger) ([]string, error) {
 	if st.TUNName != "" {
 		if err := netutil.DeleteTrafficRoutes(st.TUNName); err != nil {
 			warnings = append(warnings, "恢复旧路由失败: "+err.Error())
+		}
+	}
+	if len(st.ScopedDefaultInterfaces) > 0 {
+		if err := netutil.RemoveScopedDefaults(st.ScopedDefaultInterfaces); err != nil {
+			warnings = append(warnings, "恢复接口作用域默认路由失败: "+err.Error())
 		}
 	}
 	removedAny := false
@@ -635,7 +712,11 @@ func RecoverStaleState(statePath string, log *applog.Logger) ([]string, error) {
 	if len(warnings) == 0 {
 		netutil.RemoveState(statePath)
 	} else if st.TUNName != "" {
-		_ = netutil.SaveState(statePath, model.State{TUNName: st.TUNName, RoutesAdded: st.RoutesAdded})
+		_ = netutil.SaveState(statePath, model.State{
+			TUNName:                 st.TUNName,
+			RoutesAdded:             st.RoutesAdded,
+			ScopedDefaultInterfaces: st.ScopedDefaultInterfaces,
+		})
 	}
 	if log != nil {
 		log.Warnf("已恢复上次异常退出遗留的网络状态: tun=%s", st.TUNName)

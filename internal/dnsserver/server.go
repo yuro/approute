@@ -219,9 +219,12 @@ func (s *Server) exchange(query []byte) ([]byte, error) {
 		return nil, err
 	}
 	if len(resp) >= 3 && resp[2]&0x02 != 0 {
-		return s.exchangeTCP(query)
+		resp, err = s.exchangeTCP(query)
+		if err != nil {
+			return nil, err
+		}
 	}
-	return resp, nil
+	return flattenCNAME(query, resp), nil
 }
 
 func (s *Server) exchangeUDP(query []byte) ([]byte, error) {

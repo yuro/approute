@@ -203,6 +203,9 @@ func addLANCheck(add func(string, bool, string, string), rt RuntimeInfo) {
 		if iface.Flags&net.FlagLoopback != 0 || iface.Flags&net.FlagUp == 0 {
 			continue
 		}
+		if rt.Running && iface.Name == rt.TUNName {
+			continue
+		}
 		addrs, err := iface.Addrs()
 		if err != nil {
 			continue
