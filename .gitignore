@@ -1,0 +1,7 @@
+.tools/
+.build/
+.scratch/
+dist/
+macos/.build/
+*.xcuserstate
+.DS_Store
